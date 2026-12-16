@@ -139,13 +139,19 @@ describe('loadTestResults', function () {
             ]);
         });
 
-        it('should take the items of the following response when the list of the first one is empty', function () {
-            ($this->record)('01-file.json', '{"items":[]}');
-            ($this->record)('02-file.json', '{"items":[{"id":7}]}');
+        it('should add to the first item the keys that only another item of the first response brings', function () {
+            ($this->record)(
+                '01-file.json',
+                '[{"id":1,"name":"Ana"},{"id":2,"name":"Bia","phone_number":"62999999999"}]'
+            );
+            ($this->record)('02-file.json', '[{"id":3,"name":"Caio"}]');
 
             $result = RouteTestResult::loadTestResults($this->dir);
 
-            expect($result['responses'][0]['content'])->toBe('{"items":[{"id":7}]}');
+            expect(json_decode($result['responses'][0]['content'], true))->toBe([
+                ['id' => 1, 'name' => 'Ana', 'phone_number' => '62999999999'],
+                ['id' => 2, 'name' => 'Bia', 'phone_number' => '62999999999'],
+            ]);
         });
 
         it('should keep the decimal part of a float of the first response', function () {
@@ -172,6 +178,7 @@ describe('loadTestResults', function () {
             'an object and a list' => ['{"id":1}', '[{"id":1,"name":"Ana"}]'],
             'a text that is not JSON' => ['Created', '{"id":1}'],
             'a null value and an object' => ['{"owner":null}', '{"owner":{"id":1}}'],
+            'an empty list and a filled one' => ['{"rules":[]}', '{"rules":[{"field":"WAREHOUSE","value":[3]}]}'],
         ]);
 
         it('should not merge responses of different status codes', function () {

@@ -98,7 +98,9 @@ class RouteTestResult
 
     /**
      * Adds to $value the keys that only $otherValue has, keeping the values of $value. Scribe reads only the first
-     * item of a list to build the schema of its items, so the items of the other list are merged into that one.
+     * item of a list to build the schema of its items, so the other items of both lists are merged into that one.
+     * An empty list, a null or a value of another type stays as it is: filling it would change a type that the
+     * GraphQL schema already publishes (an empty list is typed as a list of JSON).
      */
     protected static function mergeExampleValues(mixed $value, mixed $otherValue): mixed
     {
@@ -113,12 +115,9 @@ class RouteTestResult
             return $mergedValue;
         }
 
-        if (is_array($value) && is_array($otherValue)) {
-            if ($value === []) {
-                return $otherValue;
-            }
-
-            foreach ($otherValue as $otherItem) {
+        if (is_array($value) && is_array($otherValue) && $value !== []) {
+            $otherItems = array_merge(array_slice($value, 1), $otherValue);
+            foreach ($otherItems as $otherItem) {
                 $value[0] = static::mergeExampleValues($value[0], $otherItem);
             }
 
