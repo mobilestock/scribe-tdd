@@ -40,7 +40,7 @@ class RouteTestResult
         ];
 
         $files = File::files($dir);
-        $seenStatusCodes = [];
+        $responseIndexByStatusCode = [];
 
         foreach ($files as $file) {
             $array = static::decodeFile($file->getPathname());
@@ -56,14 +56,76 @@ class RouteTestResult
 
             foreach ($array['responses'] ?? [] as $response) {
                 $statusCode = $response['status'] ?? null;
-                if (!isset($seenStatusCodes[$statusCode])) {
+                if (!isset($responseIndexByStatusCode[$statusCode])) {
+                    $responseIndexByStatusCode[$statusCode] = count($result['responses']);
                     $result['responses'][] = $response;
-                    $seenStatusCodes[$statusCode] = true;
+
+                    continue;
                 }
+
+                // Scribe allows one response per status code, so the first one stays as the example. The keys that
+                // only the following ones bring (e.g. fields that only an admin receives) are added to it, so the
+                // schema does not depend on which recording comes first in alphabetical order.
+                $index = $responseIndexByStatusCode[$statusCode];
+                $result['responses'][$index]['content'] = static::mergeResponseContents(
+                    $result['responses'][$index]['content'] ?? null,
+                    $response['content'] ?? null
+                );
             }
         }
 
         return $result;
+    }
+
+    protected static function mergeResponseContents(?string $content, ?string $otherContent): ?string
+    {
+        $example = json_decode($content ?? '');
+        $otherExample = json_decode($otherContent ?? '');
+        if ($example === null || $otherExample === null) {
+            return $content;
+        }
+
+        $mergedExample = static::mergeExampleValues($example, $otherExample);
+        if ($mergedExample == $example) {
+            return $content;
+        }
+
+        return json_encode(
+            $mergedExample,
+            JSON_PRESERVE_ZERO_FRACTION | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE
+        );
+    }
+
+    /**
+     * Adds to $value the keys that only $otherValue has, keeping the values of $value. Scribe reads only the first
+     * item of a list to build the schema of its items, so the items of the other list are merged into that one.
+     */
+    protected static function mergeExampleValues(mixed $value, mixed $otherValue): mixed
+    {
+        if ($value instanceof \stdClass && $otherValue instanceof \stdClass) {
+            $mergedValue = clone $value;
+            foreach (get_object_vars($otherValue) as $key => $otherItem) {
+                $mergedValue->{$key} = property_exists($mergedValue, $key)
+                    ? static::mergeExampleValues($mergedValue->{$key}, $otherItem)
+                    : $otherItem;
+            }
+
+            return $mergedValue;
+        }
+
+        if (is_array($value) && is_array($otherValue)) {
+            if ($value === []) {
+                return $otherValue;
+            }
+
+            foreach ($otherValue as $otherItem) {
+                $value[0] = static::mergeExampleValues($value[0], $otherItem);
+            }
+
+            return $value;
+        }
+
+        return $value;
     }
 
     /**
@@ -77,8 +139,10 @@ class RouteTestResult
      */
     public static function getTestDocBlocks(Route $route, array $testResult): array
     {
-        if (($testResult['test_method_docblock'] ?? null) !== null
-            || ($testResult['test_class_docblock'] ?? null) !== null) {
+        if (
+            ($testResult['test_method_docblock'] ?? null) !== null ||
+            ($testResult['test_class_docblock'] ?? null) !== null
+        ) {
             return [
                 'method' => new DocBlock($testResult['test_method_docblock'] ?? ''),
                 'class' => new DocBlock($testResult['test_class_docblock'] ?? ''),

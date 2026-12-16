@@ -85,30 +85,108 @@ describe('loadTestResults', function () {
         File::deleteDirectory($dir);
     });
 
-    it('keeps first occurrence of duplicate status codes', function () {
-        $dir = storage_path('scribe-tdd/test-first');
-        File::makeDirectory($dir, 0755, true, true);
+    describe('when two responses share a status code', function () {
+        beforeEach(function () {
+            $this->dir = storage_path('scribe-tdd/test-merge-status');
+            File::makeDirectory($this->dir, 0755, true, true);
+            $this->record = function (string $fileName, string $content, int $status = 200) {
+                File::put(
+                    $this->dir . '/' . $fileName,
+                    json_encode(['responses' => [['status' => $status, 'content' => $content]]])
+                );
+            };
+        });
 
-        File::put(
-            $dir . '/01-file.json',
-            json_encode([
-                'responses' => [['status' => 200, 'content' => '{"winner":"first"}']],
-            ])
-        );
+        afterEach(function () {
+            File::deleteDirectory($this->dir);
+        });
 
-        File::put(
-            $dir . '/02-file.json',
-            json_encode([
-                'responses' => [['status' => 200, 'content' => '{"loser":"second"}']],
-            ])
-        );
+        it('should add to the first item the keys that only an item of a following response brings', function () {
+            ($this->record)('01-person.json', '[{"id":1,"name":"Ana","avatar":"avatars\/a.webp"}]');
+            ($this->record)(
+                '02-admin.json',
+                '[{"id":2,"name":"Bia","avatar":"avatars\/b.webp","phone_number":"62999999999","document":"52998224725"}]'
+            );
 
-        $result = RouteTestResult::loadTestResults($dir);
+            $result = RouteTestResult::loadTestResults($this->dir);
 
-        expect($result['responses'])->toHaveCount(1);
-        expect($result['responses'][0]['content'])->toBe('{"winner":"first"}');
+            expect($result['responses'])
+                ->toHaveCount(1)
+                ->and(json_decode($result['responses'][0]['content'], true))
+                ->toBe([
+                    [
+                        'id' => 1,
+                        'name' => 'Ana',
+                        'avatar' => 'avatars/a.webp',
+                        'phone_number' => '62999999999',
+                        'document' => '52998224725',
+                    ],
+                ]);
+        });
 
-        File::deleteDirectory($dir);
+        it('should add the keys of the nested objects and keep the values of the first response', function () {
+            ($this->record)('01-file.json', '{"data":{"id":1,"status":"open"}}');
+            ($this->record)(
+                '02-file.json',
+                '{"data":{"id":2,"status":"closed","closed_at":"2026-12-16"},"meta":{"page":1}}'
+            );
+
+            $result = RouteTestResult::loadTestResults($this->dir);
+
+            expect(json_decode($result['responses'][0]['content'], true))->toBe([
+                'data' => ['id' => 1, 'status' => 'open', 'closed_at' => '2026-12-16'],
+                'meta' => ['page' => 1],
+            ]);
+        });
+
+        it('should take the items of the following response when the list of the first one is empty', function () {
+            ($this->record)('01-file.json', '{"items":[]}');
+            ($this->record)('02-file.json', '{"items":[{"id":7}]}');
+
+            $result = RouteTestResult::loadTestResults($this->dir);
+
+            expect($result['responses'][0]['content'])->toBe('{"items":[{"id":7}]}');
+        });
+
+        it('should keep the decimal part of a float of the first response', function () {
+            ($this->record)('01-file.json', '{"price":10.0}');
+            ($this->record)('02-file.json', '{"price":12.5,"discount":1}');
+
+            $result = RouteTestResult::loadTestResults($this->dir);
+
+            expect($result['responses'][0]['content'])->toBe('{"price":10.0,"discount":1}');
+        });
+
+        it('should keep the content of the first response as recorded when it differs from the other one', function (
+            string $firstContent,
+            string $otherContent
+        ) {
+            ($this->record)('01-file.json', $firstContent);
+            ($this->record)('02-file.json', $otherContent);
+
+            $result = RouteTestResult::loadTestResults($this->dir);
+
+            expect($result['responses'][0]['content'])->toBe($firstContent);
+        })->with([
+            'only in the values' => ['{"avatar":"avatars\/first.webp"}', '{"avatar":"avatars\/second.webp"}'],
+            'an object and a list' => ['{"id":1}', '[{"id":1,"name":"Ana"}]'],
+            'a text that is not JSON' => ['Created', '{"id":1}'],
+            'a null value and an object' => ['{"owner":null}', '{"owner":{"id":1}}'],
+        ]);
+
+        it('should not merge responses of different status codes', function () {
+            ($this->record)('01-file.json', '{"id":1}');
+            ($this->record)('02-file.json', '{"message":"Not found"}', 404);
+
+            $result = RouteTestResult::loadTestResults($this->dir);
+
+            expect($result['responses'])
+                ->toHaveCount(2)
+                ->and($result['responses'][0]['content'])
+                ->toBe('{"id":1}')
+                ->and($result['responses'][1]['content'])
+                ->toBe('{"message":"Not found"}');
+        });
     });
 
     it('preserves url params with + operator (first key wins)', function () {
@@ -194,8 +272,10 @@ describe('getTestDocBlocks', function () {
 
         $docBlocks = RouteTestResult::getTestDocBlocks($route, $testResult);
 
-        expect($docBlocks['class']->getTagsByName('group'))->toHaveCount(1)
-            ->and($docBlocks['method']->getTagsByName('urlParam'))->toHaveCount(1);
+        expect($docBlocks['class']->getTagsByName('group'))
+            ->toHaveCount(1)
+            ->and($docBlocks['method']->getTagsByName('urlParam'))
+            ->toHaveCount(1);
     });
 
     it('returns empty docblocks for legacy manifests with an unavailable test class', function () {
@@ -207,8 +287,7 @@ describe('getTestDocBlocks', function () {
 
         $docBlocks = RouteTestResult::getTestDocBlocks($route, $testResult);
 
-        expect($docBlocks['class']->getTags())->toBeEmpty()
-            ->and($docBlocks['method']->getTags())->toBeEmpty();
+        expect($docBlocks['class']->getTags())->toBeEmpty()->and($docBlocks['method']->getTags())->toBeEmpty();
     });
 
     it('loads legacy method docblocks when the test class has no docblock', function () {
@@ -226,8 +305,10 @@ describe('getTestDocBlocks', function () {
 
         $docBlocks = RouteTestResult::getTestDocBlocks($route, $testResult);
 
-        expect($docBlocks['class']?->getTags() ?: [])->toBeEmpty()
-            ->and($docBlocks['method']->getTagsByName('urlParam'))->toHaveCount(1);
+        expect($docBlocks['class']?->getTags() ?: [])
+            ->toBeEmpty()
+            ->and($docBlocks['method']->getTagsByName('urlParam'))
+            ->toHaveCount(1);
     });
 });
 
